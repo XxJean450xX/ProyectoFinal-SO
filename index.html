@@ -11,8 +11,104 @@
     <script src="app.js" defer></script>
   </head>
   <body>
-    <main>
-      <h1>Simulador de multiprogramación: memoria de 16 MiB y CPU</h1>
+    <div id="start">
+      <div class="card">
+        <h1>Simulador de multiprogramación</h1>
+        <p class="n">
+          Parametriza el sistema operativo antes de comenzar. Al iniciar se
+          reinicia la memoria; puedes volver aquí con «Reconfigurar».
+        </p>
+        <h2>Gestión de memoria (16 MiB)</h2>
+        <div class="row">
+          <label
+            >Tipo inicial<select id="c_mode" onchange="cs()">
+              <option value="seg">Segmentación</option>
+              <option value="pag">Paginación</option>
+            </select></label
+          >
+          <label id="c_al"
+            >Algoritmo de asignación<select id="c_algo">
+              <option value="ff">Primer ajuste</option>
+              <option value="bf">Mejor ajuste</option>
+              <option value="wf">Peor ajuste</option>
+            </select></label
+          >
+          <label id="c_fl"
+            >Tamaño de marco<select id="c_fs" onchange="ci()">
+              <option value="1024">1 KiB</option>
+              <option value="2048">2 KiB</option>
+              <option value="4096" selected>4 KiB</option>
+              <option value="8192">8 KiB</option>
+              <option value="16384">16 KiB</option>
+              <option value="32768">32 KiB</option>
+              <option value="65536">64 KiB</option>
+            </select></label
+          >
+          <label
+            >Memoria reservada al SO (KiB)<input
+              id="c_os"
+              type="number"
+              min="0"
+              max="8192"
+              value="1024"
+              oninput="ci()"
+          /></label>
+        </div>
+        <p class="n" id="c_info"></p>
+        <h2>Valores por defecto del SO por proceso (KiB)</h2>
+        <div class="row">
+          <label
+            >.stack pila<input
+              id="c_stack"
+              type="number"
+              min="1"
+              value="128"
+              style="width: 100px" /></label
+          ><label
+            >.heap montículo<input
+              id="c_heap"
+              type="number"
+              min="0"
+              value="1024"
+              style="width: 100px" /></label
+          ><label
+            >.bss sin inicializar<input
+              id="c_bss"
+              type="number"
+              min="0"
+              value="128"
+              style="width: 100px"
+          /></label>
+        </div>
+        <h2>CPU inicial</h2>
+        <div class="row">
+          <label
+            >Algoritmo<select id="c_calg" onchange="cq()">
+              <option value="fcfs">FCFS</option>
+              <option value="sjf">SJF (no expropiativo)</option>
+              <option value="srtf">SRTF (expropiativo)</option>
+              <option value="rr">Round Robin</option>
+            </select></label
+          ><label id="c_ql"
+            >Quantum<input
+              id="c_q"
+              type="number"
+              min="1"
+              value="3"
+              style="width: 80px"
+          /></label>
+        </div>
+        <button class="p" onclick="begin()">Iniciar simulación</button>
+      </div>
+    </div>
+    <main id="app" hidden>
+      <div
+        class="row"
+        style="justify-content: space-between; align-items: center"
+      >
+        <h1>Simulador de multiprogramación: memoria de 16 MiB y CPU</h1>
+        <button onclick="reconf()">Reconfigurar / volver al inicio</button>
+      </div>
       <nav id="nav">
         <button data-t="t1" class="on">1. Carga en memoria</button
         ><button data-t="t2">2. Cola de listos</button
@@ -37,8 +133,11 @@
           <label
             >Tamaño de marco<select id="fs" onchange="cfg()">
               <option value="1024">1 KiB</option>
+              <option value="2048">2 KiB</option>
               <option value="4096" selected>4 KiB</option>
+              <option value="8192">8 KiB</option>
               <option value="16384">16 KiB</option>
+              <option value="32768">32 KiB</option>
               <option value="65536">64 KiB</option>
             </select></label
           >
@@ -63,37 +162,19 @@
                 abajo. Las franjas grises son huecos libres.
               </p>
             </div>
-            <div class="card">
-              <h2>Programas (plantillas)</h2>
-              <p class="n" id="osdef"></p>
-              <div class="sc"><table id="gtab"></table></div>
-            </div>
           </div>
+
           <div class="col">
             <div class="card">
               <h2>Instancias (procesos)</h2>
               <div class="sc"><table id="ptab"></table></div>
             </div>
-            <div class="card">
-              <h2>Crear instancia</h2>
-              <div class="row">
-                <label>Programa<select id="lsel"></select></label
-                ><button class="p" onclick="launch(+$('lsel').value)">
-                  Nueva instancia
-                </button>
-              </div>
-            </div>
 
-            <details class="card" id="pform">
-              <summary>Crear o editar programa</summary>
-              <p class="n">
-                Tamaños en KiB. Solo .text es obligatorio. En los segmentos del
-                SO, vacío aplica el valor por defecto y 0 omite el segmento (la
-                pila es obligatoria). Editar cambia la plantilla; las instancias
-                ya creadas conservan sus segmentos.
-              </p>
+            <div class="card" id="pform">
+              <h2>Crear nueva instancia</h2>
+              <p class="n" id="osdef"></p>
               <div class="row">
-                <label>Programa<input id="pn" value="MiApp" size="12" /></label
+                <label>Nombre<input id="pn" value="MiApp" size="12" /></label
                 ><label
                   >AT<input
                     id="pa"
@@ -110,7 +191,7 @@
                     style="width: 64px"
                 /></label>
                 <fieldset class="g">
-                  <legend>Del ejecutable (.exe)</legend>
+                  <legend>Del ejecutable (.exe) — KiB</legend>
                   <div class="row">
                     <label
                       >.text código<input
@@ -137,7 +218,7 @@
                   </div>
                 </fieldset>
                 <fieldset class="g">
-                  <legend>Previstos por el cargador y el SO</legend>
+                  <legend>Previstos por el cargador y el SO — KiB</legend>
                   <div class="row">
                     <label
                       >.bss sin inicializar<input
@@ -160,18 +241,11 @@
                     /></label>
                   </div>
                 </fieldset>
-                <button class="p" id="sv" onclick="saveProg()">
-                  Guardar programa</button
-                ><button
-                  onclick="
-                    editId = null;
-                    saveProg();
-                  "
-                >
-                  Guardar como nuevo
+                <button class="p" onclick="createInstance()">
+                  Crear instancia y cargar
                 </button>
               </div>
-            </details>
+            </div>
           </div>
         </div>
         <details class="card" open>

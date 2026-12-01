@@ -31,17 +31,20 @@ class MemoryManager {
   constructor() {
     this.config("seg", "ff", 4096);
   }
-  config(mode, algo, fs) {
+  config(mode, algo, fs, os = 0) {
     this.mode = mode;
     this.algo = algo;
     this.fs = fs;
+    this.os = mode === "pag" ? Math.ceil(os / fs) * fs : os;
     this.blocks = [];
     this.frames = new Int32Array(MEM / fs);
-  }
+    if (mode === "pag")
+      for (let i = 0; i < this.os / fs; i++) this.frames[i] = -1;
+  } // os: bytes reservados al SO desde 0x000000 (en paginación, marcos completos)
   holes() {
     const b = [...this.blocks].sort((x, y) => x.start - y.start),
       h = [];
-    let p = 0;
+    let p = this.os;
     for (const k of b) {
       if (k.start > p) h.push({ start: p, size: k.start - p });
       p = k.start + k.size;
@@ -149,7 +152,7 @@ class MemoryManager {
     let c = null;
     for (let i = 0; i < this.frames.length; i++) {
       const d = this.frames[i];
-      if (!d) {
+      if (!(d > 0)) {
         c = null;
         continue;
       }
@@ -163,8 +166,8 @@ class MemoryManager {
   }
   layout() {
     const r = this.runs().sort((a, b) => a.start - b.start),
-      o = [];
-    let p = 0;
+      o = this.os ? [{ start: 0, size: this.os, pid: -1 }] : [];
+    let p = this.os;
     for (const k of r) {
       if (k.start > p) o.push({ start: p, size: k.start - p, pid: 0 });
       o.push(k);
@@ -281,23 +284,21 @@ class CPUScheduler {
   }
 }
 /* ===== Interfaz ===== */
+/* ===== Interfaz ===== */
 const $ = (id) => document.getElementById(id),
   mm = new MemoryManager(),
   logs = [];
 const SO = { ".bss": 128, ".heap": 1024, ".stack": 128 },
-  progs = [],
   procs = [];
-let progId = 0,
-  editId = null; // SO: valores por defecto del cargador (KiB)
-const G = (id) => progs.find((g) => g.id === id);
-function segsOf(g) {
+
+function segsOf(spec) {
   const o = [];
   for (const k of [".text", ".data", ".rdata"]) {
-    const v = g.exe[k] || 0;
+    const v = spec.exe[k] || 0;
     if (v > 0) o.push({ name: k, size: v * KB, kind: "exe", note: "" });
   }
   for (const k of [".bss", ".heap", ".stack"]) {
-    let v = g.so[k],
+    let v = spec.so[k],
       note = "";
     if (v === null || v === undefined) {
       v = SO[k];
@@ -310,30 +311,35 @@ function segsOf(g) {
   }
   return o;
 }
-function spawn(g) {
-  const p = new Process(`${g.name} #${++g.count}`, segsOf(g), g.at, g.bt);
-  p.prog = g;
+
+function addProc(name, at, bt, exe, so) {
+  const spec = { exe, so };
+  const p = new Process(name, segsOf(spec), at, bt);
+  p.spec = spec;
   procs.push(p);
   return p;
 }
-const pr = (n, a, b, s) =>
-  progs.push({
-    id: ++progId,
-    count: 0,
-    name: n,
-    at: a,
-    bt: b,
-    exe: { ".text": s[0], ".data": s[1], ".rdata": 0 },
-    so: { ".bss": s[2], ".heap": s[3], ".stack": s[4] },
-  });
-pr("Navegador", 0, 8, [2048, 512, 256, 4096, 256]);
-pr("Editor", 1, 4, [1024, 256, null, null, null]);
-pr("Compilador", 2, 9, [3072, 512, 512, 2048, 256]);
-pr("BaseDatos", 3, 5, [1024, 512, 256, 1024, 256]);
-pr("Reproductor", 4, 2, [1536, 256, null, null, null]);
-progs.forEach((g) => spawn(g));
+
+// Procesos iniciales de ejemplo
+[
+  ["Navegador", 0, 8, [2048, 512, 256, 4096, 256]],
+  ["Editor", 1, 4, [1024, 256, null, null, null]],
+  ["Compilador", 2, 9, [3072, 512, 512, 2048, 256]],
+  ["BaseDatos", 3, 5, [1024, 512, 256, 1024, 256]],
+  ["Reproductor", 4, 2, [1536, 256, null, null, null]],
+].forEach(([n, a, b, s]) =>
+  addProc(
+    n,
+    a,
+    b,
+    { ".text": s[0], ".data": s[1], ".rdata": 0 },
+    { ".bss": s[2], ".heap": s[3], ".stack": s[4] },
+  ),
+);
+
 const P = (id) => procs.find((p) => p.pid === id),
   col = (p, s = 0) => `hsl(${p.hue} 55% ${64 + s * 4}%)`;
+
 document.querySelectorAll("#nav button").forEach(
   (b) =>
     (b.onclick = () => {
@@ -345,12 +351,14 @@ document.querySelectorAll("#nav button").forEach(
       if (b.dataset.t === "t3") qe();
     }),
 );
+
 function log(m) {
   logs.unshift(m);
   $("log").innerHTML = logs.slice(0, 40).join("<br>");
 }
+
 function cfg() {
-  mm.config($("mode").value, $("algo").value, +$("fs").value);
+  mm.config($("mode").value, $("algo").value, +$("fs").value, OSRES);
   procs.forEach((p) => {
     p.state = "nuevo";
     p.reason = "";
@@ -361,10 +369,11 @@ function cfg() {
   $("algo").parentElement.hidden = mm.mode === "pag";
   $("fs").parentElement.hidden = mm.mode === "seg";
   log(
-    `Memoria reiniciada: ${mm.mode === "seg" ? "segmentación con " + $("algo").selectedOptions[0].text : "paginación con marcos de " + fmt(mm.fs)}`,
+    `Memoria reiniciada: ${mm.mode === "seg" ? "segmentación con " + $("algo").selectedOptions[0].text : "paginación con marcos de " + fmt(mm.fs)} · SO reservado ${fmt(mm.os)}`,
   );
   refresh();
 }
+
 function ld(id) {
   const p = P(id);
   if (p.state === "memoria") return;
@@ -379,6 +388,7 @@ function ld(id) {
   );
   refresh();
 }
+
 function fr(id) {
   const p = P(id);
   mm.free(p);
@@ -388,13 +398,15 @@ function fr(id) {
   log(`P${p.pid} ${p.name} liberado`);
   refresh();
 }
+
 function loadAll() {
   [...procs]
     .sort((a, b) => a.at - b.at || a.pid - b.pid)
     .forEach((p) => ld(p.pid));
 }
-function readProg() {
-  const name = $("pn").value.trim() || "Programa",
+
+function createInstance() {
+  const name = $("pn").value.trim() || `Proceso ${Process.n + 1}`,
     at = +$("pa").value,
     bt = +$("pb").value,
     num = (i) => {
@@ -403,69 +415,43 @@ function readProg() {
     };
   if (!(bt >= 1) || !(at >= 0)) {
     log('<span class="bad">Datos inválidos: BT ≥ 1 y AT ≥ 0</span>');
-    return null;
+    return;
   }
   if (!num("x0")) {
     log('<span class="bad">El ejecutable necesita un .text mayor que 0</span>');
-    return null;
+    return;
   }
-  return {
+  const p = addProc(
     name,
     at,
     bt,
-    exe: {
+    {
       ".text": num("x0"),
       ".data": num("x1") || 0,
       ".rdata": num("x2") || 0,
     },
-    so: { ".bss": num("s0"), ".heap": num("s1"), ".stack": num("s2") },
-  };
-}
-function saveProg() {
-  const g = readProg();
-  if (!g) return;
-  if (editId) {
-    Object.assign(G(editId), g);
-    log(
-      `Programa ${g.name} actualizado (las instancias existentes no cambian)`,
-    );
-  } else {
-    progs.push({ id: ++progId, count: 0, ...g });
-    log(`Programa ${g.name} creado`);
-  }
-  editId = null;
-  $("sv").textContent = "Guardar programa";
-  refresh();
-}
-function editProg(id) {
-  const g = G(id);
-  editId = id;
-  $("pn").value = g.name;
-  $("pa").value = g.at;
-  $("pb").value = g.bt;
-  [".text", ".data", ".rdata"].forEach((k, i) => ($("x" + i).value = g.exe[k]));
-  [".bss", ".heap", ".stack"].forEach(
-    (k, i) => ($("s" + i).value = g.so[k] === null ? "" : g.so[k]),
+    {
+      ".bss": num("s0"),
+      ".heap": num("s1"),
+      ".stack": num("s2"),
+    },
   );
-  $("sv").textContent = "Guardar cambios de " + g.name;
-  $("pform").open = true;
-  $("pform").scrollIntoView({ behavior: "smooth" });
-}
-function launch(id) {
-  const p = spawn(G(id));
   ld(p.pid);
-} // nueva instancia: crea el proceso e intenta cargarlo
+}
+
 function setT(id, k, x) {
   const v = +x;
   if (isFinite(v) && (k === "at" ? v >= 0 : v >= 1)) P(id)[k] = v;
   refresh();
 }
+
 function clearCpu() {
   R = null;
   ["gantt", "mtab", "ctab"].forEach((i) => ($(i).innerHTML = ""));
   $("mnote").textContent = "";
   $("st").textContent = "Vuelva a simular: el conjunto de procesos cambió.";
 }
+
 function cl(id) {
   const p = P(id);
   mm.free(p);
@@ -474,6 +460,7 @@ function cl(id) {
   clearCpu();
   refresh();
 }
+
 function refresh() {
   renderMem();
   renderReady();
@@ -485,34 +472,40 @@ function refresh() {
   if (o.some((p) => String(p.pid) === v)) $("isel").value = v;
   renderInsp();
 }
+
 function renderMem() {
   const l = mm.layout(),
-    used = l.filter((x) => x.pid).reduce((a, x) => a + x.size, 0),
+    used = l.filter((x) => x.pid > 0).reduce((a, x) => a + x.size, 0),
     hs = l.filter((x) => !x.pid);
-  let s = `Usado ${fmt(used)} (${((used / MEM) * 100).toFixed(1)}%) · Libre ${fmt(MEM - used)} · `;
+  const usr = MEM - mm.os;
+  let s = `SO reservado ${fmt(mm.os)} · Usuario ${fmt(usr)} · Usado ${fmt(used)} (${((used / usr) * 100).toFixed(1)}%) · Libre ${fmt(usr - used)} · `;
   if (mm.mode === "seg")
     s += `${hs.length} huecos, mayor ${fmt(Math.max(0, ...hs.map((x) => x.size)))}`;
   else {
     const ii = procs
       .filter((p) => p.state === "memoria")
       .reduce((a, p) => a + p.pageTable.length * mm.fs - p.size, 0);
-    s += `${(MEM - used) / mm.fs} marcos libres de ${MEM / mm.fs} · Fragmentación interna total ${fmt(ii)}`;
+    s += `${(usr - used) / mm.fs} marcos libres de ${usr / mm.fs} · Fragmentación interna total ${fmt(ii)}`;
   }
   $("stats").textContent = s;
-  $("bar").innerHTML = mm
-    .runs()
-    .map((r) => {
-      const p = P(r.pid),
-        sg = r.seg !== undefined ? p.segs[r.seg].name : "";
-      return `<i style="top:${(r.start / MEM) * 100}%;height:${(r.size / MEM) * 100}%;background:${col(p, r.seg || 0)}" title="P${p.pid} ${p.name} ${sg} ${hex(r.start)} a ${hex(r.start + r.size - 1)} (${fmt(r.size)})">${r.size / MEM > 0.04 ? "P" + p.pid + " " + sg : ""}</i>`;
-    })
-    .join("");
+  $("bar").innerHTML =
+    (mm.os
+      ? `<i style="top:0;height:${(mm.os / MEM) * 100}%;background:#cbd5e1" title="SO reservado ${hex(0)} a ${hex(mm.os - 1)} (${fmt(mm.os)})">SO reservado</i>`
+      : "") +
+    mm
+      .runs()
+      .map((r) => {
+        const p = P(r.pid),
+          sg = r.seg !== undefined ? p.segs[r.seg].name : "";
+        return `<i style="top:${(r.start / MEM) * 100}%;height:${(r.size / MEM) * 100}%;background:${col(p, r.seg || 0)}" title="P${p.pid} ${p.name} ${sg} ${hex(r.start)} a ${hex(r.start + r.size - 1)} (${fmt(r.size)})">${r.size / MEM > 0.04 ? "P" + p.pid + " " + sg : ""}</i>`;
+      })
+      .join("");
   $("lay").innerHTML =
     "<tr><th>Inicio</th><th>Fin</th><th>Tamaño</th><th>Contenido</th></tr>" +
     l
       .map((x) => {
-        const p = x.pid ? P(x.pid) : null;
-        return `<tr class="${p ? "" : "fr"}"><td class="m">${hex(x.start)}</td><td class="m">${hex(x.start + x.size - 1)}</td><td>${fmt(x.size)}</td><td>${p ? "P" + p.pid + " " + p.name + (x.seg !== undefined ? " " + p.segs[x.seg].name : " (" + x.size / mm.fs + " marcos)") : "Libre"}</td></tr>`;
+        const p = x.pid > 0 ? P(x.pid) : null;
+        return `<tr class="${p ? "" : "fr"}"><td class="m">${hex(x.start)}</td><td class="m">${hex(x.start + x.size - 1)}</td><td>${fmt(x.size)}</td><td>${p ? "P" + p.pid + " " + p.name + (x.seg !== undefined ? " " + p.segs[x.seg].name : " (" + x.size / mm.fs + " marcos)") : x.pid < 0 ? "SO (reservado)" : "Libre"}</td></tr>`;
       })
       .join("");
   $("ptab").innerHTML =
@@ -523,7 +516,15 @@ function renderMem() {
           `<tr><td class="m" style="color:${col(p)}">■ P${p.pid}</td><td>${p.name}</td><td>${fmt(p.size)}</td><td><input type="number" min="0" value="${p.at}" style="width:64px" onchange="setT(${p.pid},'at',this.value)"></td><td><input type="number" min="1" value="${p.bt}" style="width:64px" onchange="setT(${p.pid},'bt',this.value)"></td><td class="${p.state === "memoria" && !p.done ? "ok" : p.state === "rechazado" ? "bad" : ""}">${p.state === "rechazado" ? "En espera de memoria" : p.state === "memoria" ? (p.done ? "Terminado (aún en RAM)" : "Cargado / listo") : "Nuevo"}</td><td><button onclick="ld(${p.pid})">Cargar</button> <button onclick="fr(${p.pid})">Liberar</button> <button onclick="cl(${p.pid})">Cerrar</button></td></tr>`,
       )
       .join("");
-  renderProgs();
+  renderDefaults();
+}
+
+function renderDefaults() {
+  [".bss", ".heap", ".stack"].forEach(
+    (k, i) => ($("s" + i).placeholder = "def. " + SO[k]),
+  );
+  $("osdef").textContent =
+    `Solo .text es obligatorio (> 0). En los segmentos del SO, dejar vacío aplica los valores por defecto configurados (${SO[".bss"]} KiB .bss, ${SO[".heap"]} KiB .heap, ${SO[".stack"]} KiB .stack) y 0 omite el segmento (excepto la pila).`;
 }
 function renderProgs() {
   const lv = $("lsel").value;
@@ -703,4 +704,54 @@ function cmp() {
         `<tr><td>${x.n}</td>${ks.map((k) => `<td class="${x.r.avg[k] === mn[k] ? "best" : ""}">${x.r.avg[k].toFixed(2)}</td>`).join("")}<td>${x.r.end}</td><td>${x.r.idle}</td><td>${x.r.cs}</td><td>${x.r.rows.reduce((a, r) => a + r.lost, 0) + x.r.idle}</td></tr>`,
     ).join("");
 }
+/* ----- Pantalla inicial de parametrización ----- */
+let OSRES = 1024 * KB; // memoria reservada al SO (bytes)
+function ci() {
+  const m = $("c_mode").value,
+    fs = +$("c_fs").value,
+    os = Math.max(0, Math.min(8192, +$("c_os").value || 0)) * KB,
+    e = m === "pag" ? Math.ceil(os / fs) * fs : os;
+  $("c_info").textContent = e
+    ? `SO: ${hex(0)} a ${hex(e - 1)} (${fmt(e)}${e !== os ? ", redondeado a marcos completos" : ""}) · Memoria de usuario: ${hex(e)} a 0xFFFFFF (${fmt(MEM - e)})`
+    : "Sin reserva: toda la memoria 0x000000 a 0xFFFFFF es de usuario";
+}
+function cs() {
+  const s = $("c_mode").value === "seg";
+  $("c_al").hidden = !s;
+  $("c_fl").hidden = s;
+  ci();
+}
+function begin() {
+  const num = (i, mn, mx, d) => {
+    const v = +$(i).value;
+    return $(i).value !== "" && isFinite(v) ? Math.min(mx, Math.max(mn, v)) : d;
+  };
+  OSRES = num("c_os", 0, 8192, 1024) * KB;
+  SO[".stack"] = num("c_stack", 1, 4096, 128);
+  SO[".heap"] = num("c_heap", 0, 8192, 1024);
+  SO[".bss"] = num("c_bss", 0, 4096, 128);
+  $("mode").value = $("c_mode").value;
+  $("algo").value = $("c_algo").value;
+  $("fs").value = $("c_fs").value;
+  $("calg").value = $("c_calg").value;
+  $("q").value = num("c_q", 1, 999, 3);
+  procs.forEach((p) => {
+    p.segs = segsOf(p.spec);
+  });
+  cfg();
+  if (R) clearCpu();
+  qe();
+  $("start").hidden = true;
+  $("app").hidden = false;
+  document.querySelector("#nav button").click();
+}
+function cq() {
+  $("c_ql").hidden = $("c_calg").value !== "rr";
+}
+function reconf() {
+  $("app").hidden = true;
+  $("start").hidden = false;
+}
 cfg();
+cs();
+cq();
