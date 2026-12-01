@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>Simulador SO: memoria de 16 MiB y planificación de CPU</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>Simulador de multiprogramación: memoria de 16 MiB y CPU</h1>
+      <nav id="nav">
+        <button data-t="t1" class="on">1. Carga en memoria</button
+        ><button data-t="t2">2. Cola de listos</button
+        ><button data-t="t3">3. CPU: Gantt y métricas</button>
+      </nav>
+
+      <section id="t1" class="tab on">
+        <div class="card row">
+          <label
+            >Modo<select id="mode" onchange="cfg()">
+              <option value="seg">Segmentación</option>
+              <option value="pag">Paginación</option>
+            </select></label
+          >
+          <label
+            >Ajuste (segmentación)<select id="algo" onchange="cfg()">
+              <option value="ff">Primer ajuste</option>
+              <option value="bf">Mejor ajuste</option>
+              <option value="wf">Peor ajuste</option>
+            </select></label
+          >
+          <label
+            >Tamaño de marco<select id="fs" onchange="cfg()">
+              <option value="1024">1 KiB</option>
+              <option value="4096" selected>4 KiB</option>
+              <option value="16384">16 KiB</option>
+              <option value="65536">64 KiB</option>
+            </select></label
+          >
+          <button class="p" onclick="loadAll()">
+            Cargar todos y reintentar cola de espera</button
+          ><button onclick="cfg()">Reiniciar memoria</button>
+        </div>
+        <div class="cols">
+          <div class="col">
+            <div class="card">
+              <h2>Pila de memoria</h2>
+              <div id="stats"></div>
+              <div class="stk">
+                <div class="ax m">
+                  <span>0x000000</span><span>0x400000</span><span>0x800000</span
+                  ><span>0xC00000</span><span>0xFFFFFF</span>
+                </div>
+                <div id="bar"></div>
+              </div>
+              <p class="n">
+                Las direcciones bajas quedan arriba; la memoria se llena hacia
+                abajo. Las franjas grises son huecos libres.
+              </p>
+            </div>
+            <div class="card">
+              <h2>Programas (plantillas)</h2>
+              <p class="n" id="osdef"></p>
+              <div class="sc"><table id="gtab"></table></div>
+            </div>
+          </div>
+          <div class="col">
+            <div class="card">
+              <h2>Instancias (procesos)</h2>
+              <div class="sc"><table id="ptab"></table></div>
+            </div>
+            <div class="card">
+              <h2>Crear instancia</h2>
+              <div class="row">
+                <label>Programa<select id="lsel"></select></label
+                ><button class="p" onclick="launch(+$('lsel').value)">
+                  Nueva instancia
+                </button>
+              </div>
+            </div>
+
+            <details class="card" id="pform">
+              <summary>Crear o editar programa</summary>
+              <p class="n">
+                Tamaños en KiB. Solo .text es obligatorio. En los segmentos del
+                SO, vacío aplica el valor por defecto y 0 omite el segmento (la
+                pila es obligatoria). Editar cambia la plantilla; las instancias
+                ya creadas conservan sus segmentos.
+              </p>
+              <div class="row">
+                <label>Programa<input id="pn" value="MiApp" size="12" /></label
+                ><label
+                  >AT<input
+                    id="pa"
+                    type="number"
+                    min="0"
+                    value="5"
+                    style="width: 64px" /></label
+                ><label
+                  >BT<input
+                    id="pb"
+                    type="number"
+                    min="1"
+                    value="3"
+                    style="width: 64px"
+                /></label>
+                <fieldset class="g">
+                  <legend>Del ejecutable (.exe)</legend>
+                  <div class="row">
+                    <label
+                      >.text código<input
+                        id="x0"
+                        type="number"
+                        min="0"
+                        value="512"
+                        style="width: 90px" /></label
+                    ><label
+                      >.data inicializados<input
+                        id="x1"
+                        type="number"
+                        min="0"
+                        value="128"
+                        style="width: 90px" /></label
+                    ><label
+                      >.rdata constantes<input
+                        id="x2"
+                        type="number"
+                        min="0"
+                        value="0"
+                        style="width: 90px"
+                    /></label>
+                  </div>
+                </fieldset>
+                <fieldset class="g">
+                  <legend>Previstos por el cargador y el SO</legend>
+                  <div class="row">
+                    <label
+                      >.bss sin inicializar<input
+                        id="s0"
+                        type="number"
+                        min="0"
+                        style="width: 90px" /></label
+                    ><label
+                      >.heap dinámico<input
+                        id="s1"
+                        type="number"
+                        min="0"
+                        style="width: 90px" /></label
+                    ><label
+                      >.stack pila<input
+                        id="s2"
+                        type="number"
+                        min="0"
+                        style="width: 90px"
+                    /></label>
+                  </div>
+                </fieldset>
+                <button class="p" id="sv" onclick="saveProg()">
+                  Guardar programa</button
+                ><button
+                  onclick="
+                    editId = null;
+                    saveProg();
+                  "
+                >
+                  Guardar como nuevo
+                </button>
+              </div>
+            </details>
+          </div>
+        </div>
+        <details class="card" open>
+          <summary>Inspector y traductor de direcciones</summary>
+          <div class="row">
+            <label
+              >Proceso<select id="isel" onchange="renderInsp()"></select
+            ></label>
+            <label id="il"
+              >Segmento (índice)<input
+                id="ii"
+                type="number"
+                min="0"
+                value="0"
+                style="width: 80px" /></label
+            ><label
+              >Desplazamiento (dec o 0x)<input
+                id="io"
+                value="0x100"
+                size="10" /></label
+            ><button onclick="trans()">Traducir</button>
+          </div>
+          <p id="tr" class="m"></p>
+          <h2>Composición del proceso</h2>
+          <div class="sc"><table id="stab"></table></div>
+          <h2>Tabla de traducción</h2>
+          <div class="sc"><table id="itab"></table></div>
+        </details>
+        <details class="card">
+          <summary>Mapa detallado y registro de eventos</summary>
+          <div class="sc"><table id="lay"></table></div>
+          <div id="log"></div>
+        </details>
+      </section>
+
+      <section id="t2" class="tab">
+        <div class="card">
+          <h2>Cola de listos (procesos residentes en RAM)</h2>
+          <div class="sc"><table id="rtab"></table></div>
+        </div>
+        <div class="card">
+          <h2>Cola de espera (rechazados por falta de memoria)</h2>
+          <div id="wq" class="m"></div>
+        </div>
+      </section>
+
+      <section id="t3" class="tab">
+        <div class="card row">
+          <label
+            >Algoritmo<select id="calg" onchange="qe()">
+              <option value="fcfs">FCFS</option>
+              <option value="sjf">SJF (no expropiativo)</option>
+              <option value="srtf">SRTF (expropiativo)</option>
+              <option value="rr">Round Robin</option>
+            </select></label
+          >
+          <label
+            >Quantum<input
+              id="q"
+              type="number"
+              min="1"
+              value="3"
+              style="width: 70px"
+              disabled
+          /></label>
+          <button class="p" onclick="sim()">Simular</button
+          ><button onclick="go(0)">⏮</button
+          ><button onclick="go(K - 1)">◀</button
+          ><button onclick="go(K + 1)">▶</button
+          ><button onclick="auto()">⏵ Auto</button
+          ><button onclick="cmp()">Comparar los 4</button>
+        </div>
+        <div class="card">
+          <div id="gantt"></div>
+          <input
+            id="sl"
+            type="range"
+            min="0"
+            max="0"
+            value="0"
+            style="width: 100%"
+            oninput="go(+this.value)"
+          />
+          <p id="st"></p>
+        </div>
+        <div class="card">
+          <h2>Métricas por proceso</h2>
+          <div class="sc"><table id="mtab"></table></div>
+          <p class="n" id="mnote"></p>
+        </div>
+        <div class="card">
+          <h2>Comparación de algoritmos</h2>
+          <div class="sc"><table id="ctab"></table></div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
